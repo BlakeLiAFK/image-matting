@@ -1,0 +1,249 @@
+name: Build Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number (e.g., 0.2.5)'
+        required: false
+        default: '0.2.5'
+
+env:
+  PYTHON_VERSION: '3.11'
+  NODE_VERSION: '20'
+  RMBG_MODEL_URL: 'https://hf-mirror.com/briaai/RMBG-1.4/resolve/main/onnx/model.onnx?download=true'
+  RMBG_MODEL_SHA256: '8cafcf770b06757c4eaced21b1a88e57fd2b66de01b8045f35f01535ba742e0f'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Get version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            VERSION=${GITHUB_REF#refs/tags/v}
+          else
+            VERSION=${{ github.event.inputs.version || '0.2.5' }}
+          fi
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install
+
+      - name: Build frontend
+        working-directory: frontend
+        run: pnpm run build
+
+      - name: Copy frontend to backend/web
+        shell: bash
+        run: |
+          mkdir -p backend/web
+          cp -r frontend/dist/* backend/web/
+          # Copy assets
+          if [ -d "frontend/src/assets" ]; then
+            mkdir -p backend/web/assets
+            cp -r frontend/src/assets/* backend/web/assets/ 2>/dev/null || true
+          fi
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller==6.9.0
+
+      - name: Download RMBG model
+        working-directory: backend
+        shell: bash
+        run: |
+          mkdir -p hub_model/briaai/RMBG-1.4
+          echo "Downloading RMBG-1.4 model..."
+          curl -L -o hub_model/briaai/RMBG-1.4/model.onnx "${{ env.RMBG_MODEL_URL }}"
+          # Verify checksum
+          echo "Verifying checksum..."
+          CHECKSUM=$(sha256sum hub_model/briaai/RMBG-1.4/model.onnx | cut -d' ' -f1)
+          if [ "$CHECKSUM" != "${{ env.RMBG_MODEL_SHA256 }}" ]; then
+            echo "Checksum mismatch! Expected: ${{ env.RMBG_MODEL_SHA256 }}, Got: $CHECKSUM"
+            exit 1
+          fi
+          echo "Model downloaded and verified successfully!"
+
+      - name: Get tinify package path
+        id: tinify
+        working-directory: backend
+        shell: bash
+        run: |
+          TINIFY_PATH=$(python -c "import tinify; import os; print(os.path.dirname(tinify.__file__))")
+          echo "TINIFY_PATH=$TINIFY_PATH" >> $GITHUB_OUTPUT
+          echo "Tinify path: $TINIFY_PATH"
+
+      - name: Build Windows executable
+        working-directory: backend
+        env:
+          TINIFY_PATH: ${{ steps.tinify.outputs.TINIFY_PATH }}
+        run: |
+          pyinstaller --noconfirm --clean main_ci.spec --distpath dist/release
+
+      - name: Create ZIP archive
+        working-directory: backend
+        shell: bash
+        run: |
+          cd dist/release
+          7z a -tzip "../../小宾AI抠图-windows-v${{ steps.version.outputs.VERSION }}.zip" "小宾AI抠图"
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: backend/小宾AI抠图-windows-v${{ steps.version.outputs.VERSION }}.zip
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Get version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            VERSION=${GITHUB_REF#refs/tags/v}
+          else
+            VERSION=${{ github.event.inputs.version || '0.2.5' }}
+          fi
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install
+
+      - name: Build frontend
+        working-directory: frontend
+        run: pnpm run build
+
+      - name: Copy frontend to backend/web
+        run: |
+          mkdir -p backend/web
+          cp -r frontend/dist/* backend/web/
+          # Copy assets
+          if [ -d "frontend/src/assets" ]; then
+            mkdir -p backend/web/assets
+            cp -r frontend/src/assets/* backend/web/assets/ 2>/dev/null || true
+          fi
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller==6.9.0
+
+      - name: Download RMBG model
+        working-directory: backend
+        run: |
+          mkdir -p hub_model/briaai/RMBG-1.4
+          echo "Downloading RMBG-1.4 model..."
+          curl -L -o hub_model/briaai/RMBG-1.4/model.onnx "${{ env.RMBG_MODEL_URL }}"
+          # Verify checksum
+          echo "Verifying checksum..."
+          CHECKSUM=$(shasum -a 256 hub_model/briaai/RMBG-1.4/model.onnx | cut -d' ' -f1)
+          if [ "$CHECKSUM" != "${{ env.RMBG_MODEL_SHA256 }}" ]; then
+            echo "Checksum mismatch! Expected: ${{ env.RMBG_MODEL_SHA256 }}, Got: $CHECKSUM"
+            exit 1
+          fi
+          echo "Model downloaded and verified successfully!"
+
+      - name: Get tinify package path
+        id: tinify
+        working-directory: backend
+        run: |
+          TINIFY_PATH=$(python -c "import tinify; import os; print(os.path.dirname(tinify.__file__))")
+          echo "TINIFY_PATH=$TINIFY_PATH" >> $GITHUB_OUTPUT
+          echo "Tinify path: $TINIFY_PATH"
+
+      - name: Build macOS executable
+        working-directory: backend
+        env:
+          TINIFY_PATH: ${{ steps.tinify.outputs.TINIFY_PATH }}
+        run: |
+          pyinstaller --noconfirm --clean mac_main_ci.spec --distpath dist/mac-release
+
+      - name: Create ZIP archive
+        working-directory: backend
+        run: |
+          cd dist/mac-release
+          zip -ry -9 "../../小宾AI抠图-mac-v${{ steps.version.outputs.VERSION }}.zip" "小宾AI抠图.app"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: backend/小宾AI抠图-mac-v${{ steps.version.outputs.VERSION }}.zip
+
+  release:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Get version
+        id: version
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/v}
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Release v${{ steps.version.outputs.VERSION }}
+          draft: false
+          prerelease: false
+          files: |
+            artifacts/windows-release/*.zip
+            artifacts/macos-release/*.zip
+          generate_release_notes: true
